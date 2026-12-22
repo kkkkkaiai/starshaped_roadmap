@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<!-- env/launch/turtlebot_simulation.launch without rviz, the pcd publisher and the depth-camera filter -->
+<launch>
+  <arg name="world_name" default="world1"/>
+  <include file="$(find gazebo_ros)/launch/empty_world.launch">
+    <arg name="world_name" value="$(find starworlds)/worlds/$(arg world_name).world"/>
+    <arg name="use_sim_time" value="true"/>
+    <arg name="gui" value="false"/>
+  </include>
+  <param name="robot_description" command="$(find xacro)/xacro $(find starworlds)/urdf/turtlebot3_waffle.urdf.xacro"/>
+  <node name="spawn_urdf" pkg="gazebo_ros" type="spawn_model"
+        args="-urdf -model turtlebot3 -x -3.0 -y 1.0 -z 0.0 -param robot_description"/>
+  <node pkg="robot_state_publisher" type="robot_state_publisher" name="waffle_state_publisher"/>
+  <node pkg="tf" type="static_transform_publisher" name="map_to_odom" args="0 0 0 0 0 0 map odom 100"/>
+</launch>

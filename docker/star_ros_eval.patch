@@ -1,0 +1,116 @@
+--- a/ss_rm/star_ros.py	2026-12-22 12:02:44.460331688 +0100
++++ b/ss_rm/star_ros.py	2026-12-22 12:03:26.962604194 +0100
+@@ -1,4 +1,5 @@
+ #!/usr/bin/env python
++import json
+ import rospy
+ import os
+ import time
+@@ -694,8 +695,13 @@
+     rospy.init_node('test_star_ros', anonymous=True)
+ 
+     #### assign
+-    start_position = np.array([-3.2, -0.4])
+-    goal_position = np.array([4.1, 0.0])
++    start_position = np.array([float(v) for v in os.environ.get('SR_START', '-3.2,-0.4').split(',')])
++    goal_position = np.array([float(v) for v in os.environ.get('SR_GOAL', '4.1,0.0').split(',')])
++    # foa_rm: FOA on the roadmap (released default); ours: modulation_nearest_group called by us (ours_pulsive: with its repulsion term); foa: FOA without roadmap
++    controller = os.environ.get('SR_CONTROLLER', 'foa_rm')
++    sim_timeout = float(os.environ.get('SR_TIMEOUT', '120'))
++    stuck_time = float(os.environ.get('SR_STUCK_TIME', '30'))
++    stuck_radius = 0.15
+ 
+     # WORLD 1 
+     # START REGION left -3.6 right -2.7 up 3.2 down -1.35
+@@ -798,8 +804,23 @@
+     safety_margin = 0.25
+     local_position_limit = copy(safety_margin)
+     move_start_time = time.time()
++    sim_start_time = rospy.get_time()
++    stop_reason = 'iterations'
++    anchor_position, anchor_time = copy(robot_c), sim_start_time
++    min_range = np.inf
++    if controller == 'foa':
++        local_position = goal_position
+     try:
+         while not reach_global and iter < 100000:
++            sim_now = rospy.get_time()
++            if np.linalg.norm(robot_c - anchor_position) > stuck_radius:
++                anchor_position, anchor_time = copy(robot_c), sim_now
++            if sim_now - sim_start_time > sim_timeout:
++                stop_reason = 'timeout'
++                break
++            if sim_now - anchor_time > stuck_time:
++                stop_reason = 'stuck'
++                break
+             current_position = copy(robot_c)
+             current_yaw = copy(robot_yaw)
+             current_v = copy(robot_v)
+@@ -821,6 +842,7 @@
+             initial_velocity = evaluate_initial_velocity(current_position, local_position)
+             publish_arrow(initial_velocity_pub, current_position, np.arctan2(initial_velocity[1], initial_velocity[0]), 1, [1, 0, 0])
+             
++            min_range = min(min_range, np.min(np.linalg.norm(np.array(temp_points), axis=1)))
+             detection_points = transform_to_global_frame(temp_points, current_position, current_yaw)
+             temp_filtered_points = transform_to_global_frame(temp_filtered_points, current_position, current_yaw)
+             
+@@ -829,10 +851,14 @@
+             initial_dynamics = LinearSystem(
+                 local_position, maximum_velocity=0.2
+             )
+-            fast_avoid.update_laserscan(temp_filtered_points.T, in_robot_frame=False)
+-            new_velocity = fast_avoid.avoid(
+-                initial_velocity,  position=current_position
+-            )
++            if controller.startswith('ours'):
++                new_velocity = modulation_nearest_group(current_position, local_position, detection_points,
++                                                        graph_manager, safety_margin, combine_pulsive=controller == 'ours_pulsive')
++            else:
++                fast_avoid.update_laserscan(temp_filtered_points.T, in_robot_frame=False)
++                new_velocity = fast_avoid.avoid(
++                    initial_velocity,  position=current_position
++                )
+             end_time = time.time()
+             compute_time_list.append(end_time - start_time)
+ 
+@@ -860,6 +886,7 @@
+             # judge if reach the global position
+             if np.linalg.norm(goal_position - current_position) < 0.1:
+                 print('reach the global position')
++                stop_reason = 'goal'
+                 reach_global = True
+                 reach_local = False
+                 break
+@@ -943,6 +970,7 @@
+         print('keyboard interrupt')
+ 
+     move_end_time = time.time()
++    sim_end_time = rospy.get_time()
+     publish_cmd_vel(cmd_pub, [0, 0])
+     while(len(search_time_list) < len(trajectory_list)):
+         search_time_list.append(0.0)
+@@ -959,4 +987,22 @@
+         datas.append(np.array([0, 0, 0, 0, 0, 0]))
+     else:
+         datas.append(np.array([1, 0, 0, 0, 0, 0]))
+-    
+\ No newline at end of file
++    
++
++    # evaluation output
++    if os.environ.get('SR_OUTPUT'):
++        trajectory = np.array(trajectory_list)
++        with open(os.environ['SR_OUTPUT'], 'w') as output_file:
++            json.dump({
++                'success': bool(reach_global),
++                'reason': stop_reason,
++                'sim_time': sim_end_time - sim_start_time,
++                'wall_time': time_cost,
++                'path_length': float(np.sum(np.linalg.norm(np.diff(trajectory, axis=0), axis=1))),
++                'iterations': iter,
++                'compute_ms_mean': 1000 * float(np.mean(compute_time_list)),
++                'compute_ms_std': 1000 * float(np.std(compute_time_list)),
++                'star_regions': len(graph_manager._star_id_list),
++                'min_range': float(min_range),
++                'trajectory': trajectory[::10].round(3).tolist(),
++            }, output_file)
